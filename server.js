@@ -212,6 +212,7 @@ const HTML = `<!DOCTYPE html>
     if (!cmd) { newLine("C:\\\\web>", false); return; }
     history.push(cmd); hpos = history.length;
     if (cmd === "cls" || cmd === "clear") { screen.innerHTML = ""; newLine("C:\\\\web>", false); return; }
+    print("(väntar på svar från servern – kan ta upp till en minut om den legat inaktiv...)");
     post("/run", { password: pw, command: cmd }).then(function (r) {
       if (r.status === 200) {
         if (r.body.stdout) print(r.body.stdout.replace(/\\n$/, ""), r.body.ok ? "ok" : "");
