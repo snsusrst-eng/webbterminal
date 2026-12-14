@@ -323,14 +323,14 @@ const server = http.createServer((req, res) => {
       if (command.startsWith("note ") || command === "note") {
         const text = command.slice(5);
         if (!text.trim()) return send(res, 200, { stdout: "", stderr: "Ange text: note <text eller kommando>." });
-        const token = crypto.randomBytes(16).toString("hex");
-        shares.set(token, { type: "text", content: text, name: "note.txt", createdAt: Date.now(), state: "active" });
+        // Fast token "latest" - samma URL varje gång, skrivs över vid varje note-anrop.
+        shares.set("latest", { type: "text", content: text, name: "note.txt", createdAt: Date.now(), state: "active" });
         const origin = (req.headers["x-forwarded-proto"] || "http") + "://" + req.headers.host;
-        const url = origin + "/dl/" + token;
+        const url = origin + "/dl/latest";
         return send(res, 200, {
-          stdout: "Länk till texten (aktiv i 60 s eller tills den hämtas en gång):\n" + url + "\nHämta med t.ex.: curl " + url,
+          stdout: "Statisk länk (samma varje gång), aktiv i 60 s eller tills den hämtas en gång:\n" + url + "\nHämta med t.ex.: curl " + url,
           stderr: "",
-          share: { token }
+          share: { token: "latest" }
         });
       }
 
