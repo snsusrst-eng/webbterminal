@@ -1,28 +1,42 @@
-// Webbterminal för Replit – ingen npm install behövs.
-// Sätt hemligheten APP_PASSWORD i Replit (Tools -> Secrets).
-// Valfritt:
-//   ALLOWED_COMMANDS = "whoami,date,ls,..."  (kommaseparerad lista)
-//   ALLOW_ANY = "true"  (tillåter VILKET kommando som helst – farligt, använd bara om du vet vad du gör)
+// Webbterminal – kör INGA kommandon på servern. Allt du skriver sparas bara
+// som text på en fast, statisk länk som du kan curla från en annan dator.
+// Du kör själv kommandot där manuellt efter att du hämtat texten.
+//
+// Sätt hemligheten APP_PASSWORD på hosten (Render: Environment, Replit: Secrets).
 
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { execFile, exec } = require("child_process");
 
 const PORT = process.env.PORT || 3000;
 const PASSWORD = process.env.APP_PASSWORD;
-const ALLOW_ANY = process.env.ALLOW_ANY === "true";
-const ALLOWED = (process.env.ALLOWED_COMMANDS ||
-  "whoami,date,uptime,uname,pwd,ls,echo,df,free,hostname")
-  .split(",").map(s => s.trim()).filter(Boolean);
 
-// --- Delningslänkar: en fil blir nedladdningsbar en gång, eller i max 60 s ---
+if (!PASSWORD) {
+  console.error("FEL: Sätt miljövariabeln APP_PASSWORD och starta om.");
+  process.exit(1);
+}
+
+// --- Delning: en fil eller ett sparat kommando, nåbart en gång eller i max 60 s ---
 const SHARE_DIR = path.join(__dirname, "shared");
 fs.mkdirSync(SHARE_DIR, { recursive: true });
-const SHARE_TTL_MS = 60 * 1000;      // hur länge länken är aktiv
-const SHARE_KEEP_MS = 5 * 60 * 1000; // hur länge statusen (borttagen) finns kvar att fråga om
+const SHARE_TTL_MS = 60 * 1000;      // hur länge en länk är aktiv
+const SHARE_KEEP_MS = 5 * 60 * 1000; // hur länge statusen (borttagen) går att fråga om
+
 const shares = new Map(); // token -> { type: "file"|"text", filePath/content, name, createdAt, state, endedAt }
+
+// Den fasta platsen för "senast skrivna kommando". Alltid samma URL: /dl/latest
+const LATEST_TOKEN = "latest";
+
+function setLatest(text) {
+  shares.set(LATEST_TOKEN, {
+    type: "text",
+    content: text,
+    name: "command.txt",
+    createdAt: Date.now(),
+    state: "active"
+  });
+}
 
 function sweepShares() {
   const now = Date.now();
@@ -31,17 +45,12 @@ function sweepShares() {
       entry.state = "expired";
       entry.endedAt = now;
     }
-    if (entry.state !== "active" && now - entry.endedAt > SHARE_KEEP_MS) {
+    if (entry.state !== "active" && now - entry.endedAt > SHARE_KEEP_MS && token !== LATEST_TOKEN) {
       shares.delete(token);
     }
   }
 }
 setInterval(sweepShares, 5000);
-
-if (!PASSWORD) {
-  console.error("FEL: Sätt hemligheten APP_PASSWORD i Replit (Tools -> Secrets) och starta om.");
-  process.exit(1);
-}
 
 function passwordOk(input) {
   const a = crypto.createHash("sha256").update(String(input || "")).digest();
@@ -93,6 +102,7 @@ const HTML = `<!DOCTYPE html>
   .titlebar span:last-child { letter-spacing: 12px; }
   #screen { flex: 1; overflow-y: auto; padding: 8px; color: #cccccc; font-size: 15px; white-space: pre-wrap; word-break: break-word; }
   .err { color: #e74856; }
+  .ok { color: #3dd68c; }
   .line { display: flex; }
   #prompt { white-space: pre; }
   #cmd { flex: 1; background: transparent; border: none; outline: none; color: #cccccc; font: inherit; caret-color: #cccccc; }
@@ -107,6 +117,7 @@ const HTML = `<!DOCTYPE html>
   var screen = document.getElementById("screen");
   var pw = null, history = [], hpos = 0;
   var promptEl, cmdEl;
+  var pollIv = null;
 
   function print(text, cls) {
     var d = document.createElement("div");
@@ -179,21 +190,19 @@ const HTML = `<!DOCTYPE html>
     }).catch(function () { print("Kunde inte nå servern.", "err"); newLine("Lösenord: ", true); });
   }
 
-  function startPolling(token) {
-    var tries = 0;
-    var iv = setInterval(function () {
-      tries++;
-      post("/share-status", { password: pw, token: token }).then(function (r2) {
+  // Pollar status på den fasta kommando-länken och skriver i rött när den försvinner.
+  function startLatestPolling() {
+    if (pollIv) clearInterval(pollIv);
+    var sawActive = false;
+    pollIv = setInterval(function () {
+      post("/share-status", { password: pw, token: "latest" }).then(function (r2) {
         var st = r2.body && r2.body.state;
-        if (st === "downloaded") {
-          print("Länk borttagen (nedladdad): " + token, "err");
-          clearInterval(iv);
-        } else if (st === "expired" || st === "unknown") {
-          print("Länk borttagen (tidsgräns nådd): " + token, "err");
-          clearInterval(iv);
+        if (st === "active") { sawActive = true; return; }
+        if (sawActive && (st === "downloaded" || st === "expired")) {
+          print("Kommandolänken borttagen (" + (st === "downloaded" ? "hämtad" : "tidsgräns nådd") + ").", "err");
+          sawActive = false;
         }
       }).catch(function () {});
-      if (tries > 40) clearInterval(iv);
     }, 2000);
   }
 
@@ -205,9 +214,8 @@ const HTML = `<!DOCTYPE html>
     if (cmd === "cls" || cmd === "clear") { screen.innerHTML = ""; newLine("C:\\\\web>", false); return; }
     post("/run", { password: pw, command: cmd }).then(function (r) {
       if (r.status === 200) {
-        if (r.body.stdout) print(r.body.stdout.replace(/\\n$/, ""));
+        if (r.body.stdout) print(r.body.stdout.replace(/\\n$/, ""), r.body.ok ? "ok" : "");
         if (r.body.stderr) print(r.body.stderr.replace(/\\n$/, ""), "err");
-        if (r.body.share && r.body.share.token) startPolling(r.body.share.token);
       } else {
         print(r.body.error || "Fel.", "err");
       }
@@ -221,6 +229,7 @@ const HTML = `<!DOCTYPE html>
   print("Logga in för att fortsätta.");
   print("");
   newLine("Lösenord: ", true);
+  startLatestPolling();
 </script>
 </body>
 </html>`;
@@ -233,6 +242,7 @@ const server = http.createServer((req, res) => {
     return res.end(HTML);
   }
 
+  // Publik nedladdning/hämtning - ingen inloggning krävs här, annars kan du inte curla den.
   if (req.method === "GET" && req.url.startsWith("/dl/")) {
     const token = req.url.slice(4).split("?")[0];
     const entry = shares.get(token);
@@ -286,20 +296,30 @@ const server = http.createServer((req, res) => {
       if (!passwordOk(body.password)) { recordFail(ip); return send(res, 401, { error: "Ej inloggad." }); }
 
       const command = String(body.command || "").trim();
-      if (!command || command.length > 500) return send(res, 400, { error: "Ogiltigt kommando." });
+      if (!command || command.length > 2000) return send(res, 400, { error: "Ogiltig text." });
 
-      const done = (err, stdout, stderr) => {
-        if (err && err.killed) return send(res, 200, { stdout: stdout || "", stderr: "Kommandot avbröts (timeout 10 s)." });
-        send(res, 200, { stdout: stdout || "", stderr: stderr || (err && !stdout ? err.message : "") });
-      };
-      const opts = { timeout: 10000, maxBuffer: 1024 * 1024 };
+      if (command === "help") {
+        return send(res, 200, {
+          stdout:
+            "Skriv vilken text/vilket kommando som helst och tryck Enter:\n" +
+            "  Det sparas på en fast länk: /dl/latest (skrivs över varje gång du skriver nåt nytt).\n" +
+            "  Hämta det på en annan dator med: curl " +
+            "<din-url>" + "/dl/latest\n" +
+            "  Länken försvinner av sig själv efter första hämtningen eller efter 60 s.\n\n" +
+            "Övriga kommandon:\n" +
+            "  cls / clear        - rensa skärmen\n" +
+            "  shared             - lista filer i shared-mappen\n" +
+            "  share <fil>        - dela en fil från shared-mappen (egen slumpad länk)",
+          stderr: ""
+        });
+      }
 
-      // --- Meta-kommandon för delning, tillgängliga oavsett ALLOW_ANY/ALLOWED ---
       if (command === "shared") {
         let files = [];
         try { files = fs.readdirSync(SHARE_DIR).filter(f => fs.statSync(path.join(SHARE_DIR, f)).isFile()); } catch {}
         return send(res, 200, { stdout: files.length ? files.join("\n") : "(inga filer i shared-mappen)", stderr: "" });
       }
+
       if (command.startsWith("share ") || command === "share") {
         const name = command.slice(5).trim();
         if (!name) return send(res, 200, { stdout: "", stderr: "Ange ett filnamn: share <fil> (se 'shared' för lista)." });
@@ -316,37 +336,19 @@ const server = http.createServer((req, res) => {
         const url = origin + "/dl/" + token;
         return send(res, 200, {
           stdout: "Länk (aktiv i 60 s eller tills den laddas ned en gång):\n" + url,
-          stderr: "",
-          share: { token }
-        });
-      }
-      if (command.startsWith("note ") || command === "note") {
-        const text = command.slice(5);
-        if (!text.trim()) return send(res, 200, { stdout: "", stderr: "Ange text: note <text eller kommando>." });
-        // Fast token "latest" - samma URL varje gång, skrivs över vid varje note-anrop.
-        shares.set("latest", { type: "text", content: text, name: "note.txt", createdAt: Date.now(), state: "active" });
-        const origin = (req.headers["x-forwarded-proto"] || "http") + "://" + req.headers.host;
-        const url = origin + "/dl/latest";
-        return send(res, 200, {
-          stdout: "Statisk länk (samma varje gång), aktiv i 60 s eller tills den hämtas en gång:\n" + url + "\nHämta med t.ex.: curl " + url,
-          stderr: "",
-          share: { token: "latest" }
+          stderr: ""
         });
       }
 
-      if (ALLOW_ANY) return exec(command, opts, done);
-
-      if (command === "help") {
-        return send(res, 200, { stdout: "Tillgängliga kommandon:\n  " + ALLOWED.join("\n  ") + "\n  cls / clear\n  shared\n  share <fil>\n  note <text/kommando>", stderr: "" });
-      }
-      if (/[;&|`$<>\\\n(){}*?"'~]/.test(command)) {
-        return send(res, 400, { error: "Specialtecken är inte tillåtna." });
-      }
-      const parts = command.split(/\s+/);
-      if (!ALLOWED.includes(parts[0])) {
-        return send(res, 403, { error: "'" + parts[0] + "' är inte tillåtet. Skriv help." });
-      }
-      execFile(parts[0], parts.slice(1), opts, done);
+      // --- Allt annat: spara texten på den fasta länken /dl/latest, skriv över ev. tidigare. ---
+      setLatest(command);
+      const origin = (req.headers["x-forwarded-proto"] || "http") + "://" + req.headers.host;
+      const url = origin + "/dl/latest";
+      return send(res, 200, {
+        ok: true,
+        stdout: "Sparat. Hämta med: curl " + url,
+        stderr: ""
+      });
     });
   }
 
@@ -355,5 +357,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log("Webbterminal igång på port " + PORT + (ALLOW_ANY ? " (ALLOW_ANY PÅ!)" : ""));
+  console.log("Webbterminal igång på port " + PORT);
 });
