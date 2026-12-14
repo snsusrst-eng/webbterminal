@@ -28,6 +28,10 @@ const shares = new Map(); // token -> { type: "file"|"text", filePath/content, n
 // Den fasta platsen för "senast skrivna kommando". Alltid samma URL: /dl/latest
 const LATEST_TOKEN = "latest";
 
+// Tidsstämpel när SERVERN startade - visas i gränssnittet så du kan se
+// om en ny deploy faktiskt är live (jämför med tiden du committade).
+const BUILD_TIME = new Date().toISOString();
+
 function setLatest(text) {
   shares.set(LATEST_TOKEN, {
     type: "text",
@@ -226,7 +230,7 @@ const HTML = `<!DOCTYPE html>
   }
 
   screen.addEventListener("click", function () { if (cmdEl) cmdEl.focus(); });
-  print("Webbterminal [Version 1.0]");
+  print("Webbterminal [Version 2.1, server startad ${BUILD_TIME}]");
   print("Logga in för att fortsätta.");
   print("");
   newLine("Lösenord: ", true);
@@ -239,7 +243,7 @@ const server = http.createServer((req, res) => {
   const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "okänd";
 
   if (req.method === "GET" && req.url === "/") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store, no-cache, must-revalidate" });
     return res.end(HTML);
   }
 
