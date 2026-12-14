@@ -22,7 +22,7 @@ const SHARE_DIR = path.join(__dirname, "shared");
 fs.mkdirSync(SHARE_DIR, { recursive: true });
 const SHARE_TTL_MS = 60 * 1000;      // hur länge länken är aktiv
 const SHARE_KEEP_MS = 5 * 60 * 1000; // hur länge statusen (borttagen) finns kvar att fråga om
-const shares = new Map(); // token -> { filePath, name, createdAt, state, endedAt }
+const shares = new Map(); // token -> { type: "file"|"text", filePath/content, name, createdAt, state, endedAt }
 
 function sweepShares() {
   const now = Date.now();
@@ -243,6 +243,12 @@ const server = http.createServer((req, res) => {
     }
     entry.state = "downloaded";
     entry.endedAt = Date.now();
+
+    if (entry.type === "text") {
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end(entry.content);
+    }
+
     const stream = fs.createReadStream(entry.filePath);
     stream.on("error", () => { res.writeHead(500); res.end("Fel vid läsning av fil"); });
     res.writeHead(200, {
@@ -305,7 +311,7 @@ const server = http.createServer((req, res) => {
           return send(res, 200, { stdout: "", stderr: "Filen hittades inte i shared-mappen." });
         }
         const token = crypto.randomBytes(16).toString("hex");
-        shares.set(token, { filePath: resolved, name, createdAt: Date.now(), state: "active" });
+        shares.set(token, { type: "file", filePath: resolved, name, createdAt: Date.now(), state: "active" });
         const origin = (req.headers["x-forwarded-proto"] || "http") + "://" + req.headers.host;
         const url = origin + "/dl/" + token;
         return send(res, 200, {
@@ -314,11 +320,24 @@ const server = http.createServer((req, res) => {
           share: { token }
         });
       }
+      if (command.startsWith("note ") || command === "note") {
+        const text = command.slice(5);
+        if (!text.trim()) return send(res, 200, { stdout: "", stderr: "Ange text: note <text eller kommando>." });
+        const token = crypto.randomBytes(16).toString("hex");
+        shares.set(token, { type: "text", content: text, name: "note.txt", createdAt: Date.now(), state: "active" });
+        const origin = (req.headers["x-forwarded-proto"] || "http") + "://" + req.headers.host;
+        const url = origin + "/dl/" + token;
+        return send(res, 200, {
+          stdout: "Länk till texten (aktiv i 60 s eller tills den hämtas en gång):\n" + url + "\nHämta med t.ex.: curl " + url,
+          stderr: "",
+          share: { token }
+        });
+      }
 
       if (ALLOW_ANY) return exec(command, opts, done);
 
       if (command === "help") {
-        return send(res, 200, { stdout: "Tillgängliga kommandon:\n  " + ALLOWED.join("\n  ") + "\n  cls / clear\n  shared\n  share <fil>", stderr: "" });
+        return send(res, 200, { stdout: "Tillgängliga kommandon:\n  " + ALLOWED.join("\n  ") + "\n  cls / clear\n  shared\n  share <fil>\n  note <text/kommando>", stderr: "" });
       }
       if (/[;&|`$<>\\\n(){}*?"'~]/.test(command)) {
         return send(res, 400, { error: "Specialtecken är inte tillåtna." });
